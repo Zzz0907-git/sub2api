@@ -2,11 +2,15 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -179,6 +183,36 @@ func buildOpenAIImagesOAuthPayloadForContext(ctx context.Context, parsed *OpenAI
 	return body, strings.TrimSuffix(chatgptCodexURL, "/responses") + endpoint, nil
 }
 
+func openAIImageInputFingerprint(imageURL string) string {
+	header, data, ok := strings.Cut(imageURL, ",")
+	if !ok || !strings.HasPrefix(header, "data:") || !strings.HasSuffix(header, ";base64") {
+		return "url_or_non_base64"
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))); err != nil {
+		return "invalid_base64"
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
+}
+
+func logCodexDirectImagesRequest(requestID string, body []byte) {
+	payload := gjson.ParseBytes(body)
+	prompt := payload.Get("prompt").String()
+	images := payload.Get("images").Array()
+	fingerprints := make([]string, 0, len(images))
+	for _, image := range images {
+		fingerprints = append(fingerprints, openAIImageInputFingerprint(image.Get("image_url").String()))
+	}
+	logger.LegacyPrintf(
+		"service.openai_gateway",
+		"[OpenAI] Images upstream input request_id=%q prompt_bytes=%d prompt_sha256=%x image_sha256=%v size=%q quality=%q complexity=%q background=%q input_fidelity=%q output_format=%q",
+		requestID, len(prompt), sha256.Sum256([]byte(prompt)), fingerprints,
+		payload.Get("size").String(), payload.Get("quality").String(),
+		payload.Get("complexity").String(), payload.Get("background").String(),
+		payload.Get("input_fidelity").String(), payload.Get("output_format").String(),
+	)
+}
+
 // 原生 JSON 响应与后台图片预览使用同一份校验，防止空 data 被计为成功。
 func parseCodexDirectImagesResponse(body []byte) ([]openAIResponsesImageResult, error) {
 	if !gjson.ValidBytes(body) {
@@ -257,7 +291,7 @@ func codexDirectImagesUsage(body []byte) (OpenAIUsage, bool) {
 	return usage, true
 }
 
-func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp *http.Response, c *gin.Context, parsed *OpenAIImagesRequest) (OpenAIUsage, int, []string, error) {
+func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp *http.Response, c *gin.Context, parsed *OpenAIImagesRequest, requestID string) (OpenAIUsage, int, []string, error) {
 	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		if shouldClassifyOpenAIUpstreamStreamReadError(err) {
@@ -270,6 +304,14 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 		return OpenAIUsage{}, 0, nil, err
 	}
 	usage, _ := codexDirectImagesUsage(body)
+	for i, result := range results {
+		logger.LegacyPrintf(
+			"service.openai_gateway",
+			"[OpenAI] Images upstream output request_id=%q image_index=%d model=%q size=%q quality=%q background=%q output_format=%q revised_prompt_bytes=%d revised_prompt_sha256=%x",
+			requestID, i, result.Model, result.Size, result.Quality, result.Background,
+			result.OutputFormat, len(result.RevisedPrompt), sha256.Sum256([]byte(result.RevisedPrompt)),
+		)
+	}
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
 		observer.Observe(gjson.GetBytes(body, "model").String(), true)
 		for _, result := range results {

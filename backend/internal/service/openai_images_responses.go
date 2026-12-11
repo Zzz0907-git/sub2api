@@ -1852,10 +1852,11 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	for _, upload := range parsed.Uploads {
 		uploadParts = append(uploadParts, fmt.Sprintf("%s:%d", upload.ContentType, len(upload.Data)))
 	}
+	diagnosticRequestID := resolveUsageBillingRequestID(ctx, "")
 	logger.LegacyPrintf(
 		"service.openai_gateway",
 		"[OpenAI] Images request routing request_id=%q requested_model=%q request_model=%q explicit_model=%t upstream_model=%q endpoint=%q account_type=%s direct=%t multipart=%t uploads=%d upload_parts=%v image_url_count=%d has_mask=%t has_markup=%t prompt_bytes=%d size=%q explicit_size=%t quality=%q input_fidelity=%q output_format=%q",
-		resolveUsageBillingRequestID(ctx, ""),
+		diagnosticRequestID,
 		parsed.Model,
 		requestModel,
 		parsed.ExplicitModel,
@@ -1919,6 +1920,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
+	}
+	if direct {
+		logCodexDirectImagesRequest(diagnosticRequestID, responsesBody)
 	}
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
@@ -2042,7 +2046,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		}
 	} else {
 		if direct {
-			usage, imageCount, imageOutputSizes, err = s.handleCodexDirectImagesNonStreamingResponse(resp, c, parsed)
+			usage, imageCount, imageOutputSizes, err = s.handleCodexDirectImagesNonStreamingResponse(resp, c, parsed, diagnosticRequestID)
 		} else {
 			usage, imageCount, imageOutputSizes, err = s.handleOpenAIImagesOAuthNonStreamingResponse(resp, c, parsed.ResponseFormat, requestModel)
 		}

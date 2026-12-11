@@ -17,6 +17,14 @@ func directImagesTestAccount() *Account {
 		Credentials: map[string]any{"access_token": "test-token", "chatgpt_account_id": "test-account"}}
 }
 
+func TestCodexDirectImagesInputFingerprint(t *testing.T) {
+	const expected = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+	require.Equal(t, expected, openAIImageInputFingerprint("data:image/png;base64,aGVsbG8="))
+	require.Equal(t, expected, openAIImageInputFingerprint("data:image/webp;base64,aGVs\nbG8="))
+	require.Equal(t, "url_or_non_base64", openAIImageInputFingerprint("https://example.com/image.png"))
+	require.Equal(t, "invalid_base64", openAIImageInputFingerprint("data:image/png;base64,invalid!"))
+}
+
 func TestCodexDirectImagesRouting(t *testing.T) {
 	for _, model := range []string{"gpt-image-1.5", "gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare-2026-09-08", "gpt-image-2.5-sunburst-2026-09-08", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"} {
 		t.Run(model, func(t *testing.T) {
