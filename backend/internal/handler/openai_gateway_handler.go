@@ -497,6 +497,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	service.MarkOpenAIRequestBodyJSONValidated(c)
+	service.LogOpenAIResponsesInputShape(c, body)
 
 	// 单次只读扫描顶层校验与路由字段，避免对大请求体重复调用 gjson.GetBytes。
 	ingressFields := parseOpenAIResponsesIngressFields(body)
