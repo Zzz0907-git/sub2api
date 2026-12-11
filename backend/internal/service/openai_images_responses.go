@@ -1854,12 +1854,27 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	}
 	logger.LegacyPrintf(
 		"service.openai_gateway",
-		"[OpenAI] Images request routing request_model=%s endpoint=%s account_type=%s uploads=%d upload_parts=%v",
+		"[OpenAI] Images request routing request_id=%q requested_model=%q request_model=%q explicit_model=%t upstream_model=%q endpoint=%q account_type=%s direct=%t multipart=%t uploads=%d upload_parts=%v image_url_count=%d has_mask=%t has_markup=%t prompt_bytes=%d size=%q explicit_size=%t quality=%q input_fidelity=%q output_format=%q",
+		resolveUsageBillingRequestID(ctx, ""),
+		parsed.Model,
 		requestModel,
+		parsed.ExplicitModel,
+		upstreamModel,
 		parsed.Endpoint,
 		account.Type,
+		direct,
+		parsed.Multipart,
 		len(parsed.Uploads),
 		uploadParts,
+		len(parsed.InputImageURLs),
+		parsed.HasMask,
+		parsed.MarkupUpload != nil || parsed.MarkupImageURL != "",
+		len(parsed.Prompt),
+		parsed.Size,
+		parsed.ExplicitSize,
+		parsed.Quality,
+		parsed.InputFidelity,
+		parsed.OutputFormat,
 	)
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx, s.openAIImageDrainTimeout())
 	defer releaseUpstreamCtx()
