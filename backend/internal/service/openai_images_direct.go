@@ -188,6 +188,10 @@ func openAIImageInputFingerprint(imageURL string) string {
 	if !ok || !strings.HasPrefix(header, "data:") || !strings.HasSuffix(header, ";base64") {
 		return "url_or_non_base64"
 	}
+	return openAIImageBase64Fingerprint(data)
+}
+
+func openAIImageBase64Fingerprint(data string) string {
 	hash := sha256.New()
 	if _, err := io.Copy(hash, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))); err != nil {
 		return "invalid_base64"
@@ -195,7 +199,7 @@ func openAIImageInputFingerprint(imageURL string) string {
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
-func logCodexDirectImagesRequest(requestID string, body []byte) {
+func logCodexDirectImagesRequest(requestID string, endpoint string, accountID int64, body []byte) {
 	payload := gjson.ParseBytes(body)
 	prompt := payload.Get("prompt").String()
 	images := payload.Get("images").Array()
@@ -203,14 +207,24 @@ func logCodexDirectImagesRequest(requestID string, body []byte) {
 	for _, image := range images {
 		fingerprints = append(fingerprints, openAIImageInputFingerprint(image.Get("image_url").String()))
 	}
+	options := make(map[string]json.RawMessage)
+	for _, key := range []string{"size", "quality", "complexity", "background", "output_format", "moderation", "input_fidelity", "style", "n", "output_compression", "partial_images", "frame_count", "frame_duration_ms", "svg", "stream"} {
+		if option := payload.Get(key); option.Exists() {
+			options[key] = json.RawMessage(option.Raw)
+		}
+	}
+	optionJSON, _ := json.Marshal(options)
 	logger.LegacyPrintf(
 		"service.openai_gateway",
-		"[OpenAI] Images upstream input request_id=%q prompt_bytes=%d prompt_sha256=%x image_sha256=%v size=%q quality=%q complexity=%q background=%q input_fidelity=%q output_format=%q",
-		requestID, len(prompt), sha256.Sum256([]byte(prompt)), fingerprints,
-		payload.Get("size").String(), payload.Get("quality").String(),
-		payload.Get("complexity").String(), payload.Get("background").String(),
-		payload.Get("input_fidelity").String(), payload.Get("output_format").String(),
+		"[OpenAI] Images upstream input request_id=%q account_id=%d endpoint=%q model=%q prompt_bytes=%d prompt_sha256=%x prompt=%q image_sha256=%v options=%s",
+		requestID, accountID, endpoint, payload.Get("model").String(),
+		len(prompt), sha256.Sum256([]byte(prompt)), prompt, fingerprints, optionJSON,
 	)
+	for _, key := range []string{"mask", "markup"} {
+		if image := payload.Get(key + ".image_url").String(); image != "" {
+			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images upstream auxiliary input request_id=%q kind=%q image_sha256=%s", requestID, key, openAIImageInputFingerprint(image))
+		}
+	}
 }
 
 // 原生 JSON 响应与后台图片预览使用同一份校验，防止空 data 被计为成功。
@@ -307,11 +321,17 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 	for i, result := range results {
 		logger.LegacyPrintf(
 			"service.openai_gateway",
-			"[OpenAI] Images upstream output request_id=%q image_index=%d model=%q size=%q quality=%q background=%q output_format=%q revised_prompt_bytes=%d revised_prompt_sha256=%x",
+			"[OpenAI] Images upstream output request_id=%q image_index=%d model=%q size=%q quality=%q background=%q output_format=%q image_sha256=%s revised_prompt_bytes=%d revised_prompt=%q",
 			requestID, i, result.Model, result.Size, result.Quality, result.Background,
-			result.OutputFormat, len(result.RevisedPrompt), sha256.Sum256([]byte(result.RevisedPrompt)),
+			result.OutputFormat, openAIImageBase64Fingerprint(result.Result), len(result.RevisedPrompt), result.RevisedPrompt,
 		)
 	}
+	logger.LegacyPrintf(
+		"service.openai_gateway",
+		"[OpenAI] Images upstream usage request_id=%q images=%d input_tokens=%d image_input_tokens=%d image_cache_read_tokens=%d output_tokens=%d image_output_tokens=%d",
+		requestID, len(results), usage.InputTokens, usage.ImageInputTokens, usage.ImageCacheReadTokens,
+		usage.OutputTokens, usage.ImageOutputTokens,
+	)
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
 		observer.Observe(gjson.GetBytes(body, "model").String(), true)
 		for _, result := range results {

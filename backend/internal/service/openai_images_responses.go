@@ -1922,11 +1922,19 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		proxyURL = account.Proxy.URL()
 	}
 	if direct {
-		logCodexDirectImagesRequest(diagnosticRequestID, responsesBody)
+		logCodexDirectImagesRequest(diagnosticRequestID, upstreamReq.URL.Path, account.ID, responsesBody)
 	}
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+	if direct && err == nil && resp != nil {
+		logger.LegacyPrintf(
+			"service.openai_gateway",
+			"[OpenAI] Images upstream HTTP request_id=%q upstream_request_id=%q status=%d content_type=%q headers_ms=%d",
+			diagnosticRequestID, resp.Header.Get("x-request-id"), resp.StatusCode,
+			resp.Header.Get("Content-Type"), time.Since(upstreamStart).Milliseconds(),
+		)
+	}
 	if err != nil {
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
