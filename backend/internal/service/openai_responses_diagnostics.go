@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -9,7 +11,7 @@ import (
 const openAIResponsesDiagnosticIDKey = "openai_responses_diagnostic_id"
 
 // LogOpenAIResponsesInputShape records the conversation and tool structure of an
-// HTTP Responses request without logging messages, tool arguments, or results.
+// HTTP Responses request. The My Windows test key also gets redacted item details.
 func LogOpenAIResponsesInputShape(c *gin.Context, body []byte) {
 	id := resolveUsageBillingRequestID(c.Request.Context(), "")
 	c.Set(openAIResponsesDiagnosticIDKey, id)
@@ -59,6 +61,43 @@ func LogOpenAIResponsesInputShape(c *gin.Context, body []byte) {
 		payload.Get("previous_response_id").String(), payload.Get("reasoning.effort").String(),
 		kinds, recent, len(tools), toolNames, toolChoiceType,
 	)
+	if !openAIResponsesDetailedDiagnostics(c) {
+		return
+	}
+	logOpenAIResponsesDiagnosticDetail(id, "input", -1, "instructions", payload.Get("instructions"))
+	logOpenAIResponsesDiagnosticDetail(id, "input", -1, "tools", payload.Get("tools"))
+	if input.Type == gjson.String {
+		logOpenAIResponsesDiagnosticDetail(id, "input", 0, "message", input)
+	}
+	for index, item := range input.Array() {
+		kind := item.Get("type").String()
+		if kind == "" {
+			kind = "message"
+		}
+		logOpenAIResponsesDiagnosticDetail(id, "input", index, kind, item)
+	}
+}
+
+func openAIResponsesDetailedDiagnostics(c *gin.Context) bool {
+	apiKey := getAPIKeyFromContext(c)
+	return apiKey != nil && apiKey.Name == "My Windows"
+}
+
+func logOpenAIResponsesDiagnosticDetail(id, direction string, index int, kind string, item gjson.Result) {
+	if !item.Exists() || kind == "reasoning" || kind == "image_generation_call" {
+		return
+	}
+	var detail string
+	if item.Type == gjson.String {
+		encoded, _ := json.Marshal(redactContentModerationSecrets(item.String()))
+		detail = string(encoded)
+	} else {
+		detail = RedactAuditBody([]byte(item.Raw), "application/json")
+		detail = redactContentModerationSecrets(detail)
+	}
+	logger.LegacyPrintf("service.openai_gateway",
+		"[OpenAI] Responses diagnostic detail request_id=%q direction=%q index=%d type=%q call_id=%q detail=%q",
+		id, direction, index, kind, item.Get("call_id").String(), detail)
 }
 
 func logOpenAIResponsesOutputEvent(c *gin.Context, payload []byte, event string) {
@@ -77,6 +116,9 @@ func logOpenAIResponsesOutputEvent(c *gin.Context, payload []byte, event string)
 			"[OpenAI] Responses diagnostic item request_id=%q type=%q name=%q namespace=%q call_id=%q role=%q status=%q",
 			id, item.Get("type").String(), item.Get("name").String(), item.Get("namespace").String(),
 			item.Get("call_id").String(), item.Get("role").String(), item.Get("status").String())
+		if openAIResponsesDetailedDiagnostics(c) {
+			logOpenAIResponsesDiagnosticDetail(id, "output", int(gjson.GetBytes(payload, "output_index").Int()), item.Get("type").String(), item)
+		}
 		return
 	}
 	response := gjson.GetBytes(payload, "response")
